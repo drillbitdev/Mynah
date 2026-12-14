@@ -353,6 +353,10 @@ async function openSettings() {
   $("#set-hf-token").value = v.hf_token;
 
   fillSelect($("#set-model"), o.whisper_models.map((m) => ({ value: m, label: m })), v.whisper_model);
+  $("#set-model-path").value = v.whisper_model_path || "";
+  $("#set-diar-path").value = v.diarization_model_path || "";
+  $("#set-models-dir").value = v.models_dir || "";
+  $("#set-offline").checked = !!v.offline_mode;
   fillSelect($("#set-source"), o.audio_sources, v.audio_source);
 
   const loopOpts = [
@@ -389,6 +393,10 @@ async function saveSettings() {
     discord_client_id: $("#set-client-id").value,
     hf_token: $("#set-hf-token").value,
     whisper_model: $("#set-model").value,
+    whisper_model_path: $("#set-model-path").value,
+    diarization_model_path: $("#set-diar-path").value,
+    models_dir: $("#set-models-dir").value,
+    offline_mode: $("#set-offline").checked,
     audio_source: $("#set-source").value,
     recordings_dir: $("#set-recdir").value,
     loopback_device_name: $("#set-loopback").value || null,

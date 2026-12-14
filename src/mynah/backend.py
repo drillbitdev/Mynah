@@ -743,8 +743,9 @@ class MynahBackend:
         log.info("Transcribing %s", audio_path.name)
         self._emit_state()
 
-        hf_token = self._config.hf_token or None
-        model_name = self._config.whisper_model
+        from .transcription import transcription_kwargs
+
+        model_kwargs = transcription_kwargs(self._config)
 
         def worker() -> None:
             try:
@@ -753,8 +754,7 @@ class MynahBackend:
                 out = transcribe(
                     audio_path=audio_path,
                     participants_path=participants_path,
-                    hf_token=hf_token,
-                    model_name=model_name,
+                    **model_kwargs,
                     # No progress callback: transcribe() already logs each
                     # step via its internal _p() helper.
                 )
@@ -788,6 +788,10 @@ class MynahBackend:
                 "discord_client_id": c.discord_client_id,
                 "hf_token": c.hf_token,
                 "whisper_model": c.whisper_model,
+                "whisper_model_path": c.whisper_model_path,
+                "diarization_model_path": c.diarization_model_path,
+                "models_dir": c.models_dir,
+                "offline_mode": c.offline_mode,
                 "audio_source": c.audio_source,
                 "recordings_dir": c.recordings_dir,
                 "loopback_device_name": c.loopback_device_name,
@@ -812,6 +816,10 @@ class MynahBackend:
             "whisper_model": (
                 str(values.get("whisper_model", "")).strip() or "large-v3-turbo"
             ),
+            "whisper_model_path": str(values.get("whisper_model_path") or "").strip(),
+            "diarization_model_path": str(values.get("diarization_model_path") or "").strip(),
+            "models_dir": str(values.get("models_dir") or "").strip(),
+            "offline_mode": bool(values.get("offline_mode", c.offline_mode)),
             "audio_source": (
                 values.get("audio_source")
                 if values.get("audio_source") in _AUDIO_SOURCE_LABELS

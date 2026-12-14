@@ -18,7 +18,7 @@ from . import __version__, secrets_store
 from .config import Config, OAuthToken
 from .recorder import RecordingResult, RecordingSession
 from .rpc import DiscordRPC, RpcError
-from .transcription import transcribe, whisperx_available
+from .transcription import transcribe, transcription_kwargs, whisperx_available
 
 # Shared UI-toolkit-agnostic logic lives in uicore; re-exported here under
 # the original names because tests (and possibly user tooling) import them
@@ -862,15 +862,13 @@ class MainWindow:
         self._set_status(f"Transcribing {audio_path.name}…")
         log.info("Transcribing %s", audio_path.name)
 
-        hf_token = self.config.hf_token or None
-        model_name = self.config.whisper_model
+        model_kwargs = transcription_kwargs(self.config)
 
         def task():
             return transcribe(
                 audio_path=audio_path,
                 participants_path=participants_path,
-                hf_token=hf_token,
-                model_name=model_name,
+                **model_kwargs,
                 # No progress callback: transcribe() already logs each
                 # step via its internal _p() helper. Passing log.info here
                 # caused every line to land in the log pane twice.

@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -184,6 +185,97 @@ def _validate_model_name(model_name: str) -> None:
         f"Unsupported Whisper model name {model_name!r}. "
         f"Expected one of {sorted(_KNOWN_WHISPER_MODELS)} or an HF 'org/repo' identifier."
     )
+
+
+def _validate_local_model_dir(path: str, required_file: str, what: str) -> Path:
+    """Check a user-chosen local model folder before handing it to a loader.
+
+    Local folders are a separate, explicit setting from `whisper_model`
+    (which still refuses paths, see `_validate_model_name`): the user
+    picked this folder themselves in Settings, so we only check that
+    it is an absolute path to a real folder that looks like the right
+    kind of model, and fail with a clear message instead of a deep
+    loader traceback.
+    """
+    if not isinstance(path, str) or not path.strip():
+        raise RuntimeError(f"{what} folder is empty")
+    p = Path(path.strip()).expanduser()
+    if not p.is_absolute():
+        raise RuntimeError(f"{what} folder must be an absolute path: {path!r}")
+    if not p.is_dir():
+        raise RuntimeError(f"{what} folder does not exist: {p}")
+    if not (p / required_file).is_file():
+        raise RuntimeError(
+            f"{what} folder {p} has no {required_file}; "
+            f"is it the right kind of model?"
+        )
+    return p
+
+
+# Environment switches that make huggingface_hub / transformers refuse
+# network access and load from the local cache only.
+_OFFLINE_ENV_KEYS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+
+
+@contextmanager
+def _hf_offline(enabled: bool):
+    """Force Hugging Face libraries offline for the duration of the block.
+
+    huggingface_hub reads HF_HUB_OFFLINE into `constants` at import time,
+    and whisperx (hence huggingface_hub) may already be imported by
+    `whisperx_available()`, so setting the env var alone is not enough:
+    patch the already-imported constant too. Both are restored on exit
+    so turning offline mode off in Settings takes effect without a
+    restart.
+    """
+    if not enabled:
+        yield
+        return
+    saved_env = {k: os.environ.get(k) for k in _OFFLINE_ENV_KEYS}
+    hub_constants = sys.modules.get("huggingface_hub.constants")
+    saved_const = getattr(hub_constants, "HF_HUB_OFFLINE", None)
+    try:
+        for k in _OFFLINE_ENV_KEYS:
+            os.environ[k] = "1"
+        if hub_constants is not None:
+            hub_constants.HF_HUB_OFFLINE = True
+        yield
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if hub_constants is not None:
+            hub_constants.HF_HUB_OFFLINE = saved_const
+
+
+def _pick_device(torch_mod) -> tuple[str, str]:
+    """Return (device, compute_type) for faster-whisper.
+
+    GPU: float16. CPU: int8 — several times faster than float32 with
+    a negligible accuracy cost, and the only practical option on CPU-only
+    machines (including Macs, where CTranslate2 has no GPU backend).
+    """
+    if torch_mod.cuda.is_available():
+        return "cuda", "float16"
+    return "cpu", "int8"
+
+
+def transcription_kwargs(cfg) -> dict:
+    """Build the model-related `transcribe()` kwargs from a Config.
+
+    Shared by the web UI backend and the legacy Tk GUI so both honour
+    the same settings.
+    """
+    return {
+        "hf_token": cfg.hf_token or None,
+        "model_name": cfg.whisper_model,
+        "whisper_model_path": cfg.whisper_model_path or None,
+        "diarization_model_path": cfg.diarization_model_path or None,
+        "models_dir": cfg.models_dir or None,
+        "offline": bool(cfg.offline_mode),
+    }
 
 
 def _sha256(path: Path, chunk: int = 1 << 20) -> str:
@@ -799,10 +891,21 @@ def transcribe(
     hf_token: Optional[str] = None,
     model_name: str = "large-v3-turbo",
     progress=None,
+    whisper_model_path: Optional[str] = None,
+    diarization_model_path: Optional[str] = None,
+    models_dir: Optional[str] = None,
+    offline: bool = False,
 ) -> Path:
     """Transcribe audio_path, map speakers using participants_path, write transcript.
 
     progress: optional callable(str) for status updates.
+    whisper_model_path: local faster-whisper (CTranslate2) model folder;
+        overrides `model_name` when set.
+    diarization_model_path: local pyannote pipeline folder (with
+        config.yaml); enables diarization without an HF token.
+    models_dir: folder that model downloads are cached in (and loaded
+        from), instead of the default Hugging Face cache.
+    offline: never touch the network; every model must already be on disk.
     Returns the path to the written transcript .txt.
     """
     if not whisperx_available():
@@ -810,9 +913,52 @@ def transcribe(
             "WhisperX is not installed. Run: "
             "pip install git+https://github.com/m-bain/whisperx.git"
         )
-    _validate_model_name(model_name)
+    if whisper_model_path:
+        whisper_source = str(_validate_local_model_dir(
+            whisper_model_path, "model.bin", "Whisper model",
+        ))
+    else:
+        _validate_model_name(model_name)
+        whisper_source = model_name
+    diar_source = (
+        str(_validate_local_model_dir(
+            diarization_model_path, "config.yaml", "Diarization model",
+        ))
+        if diarization_model_path else None
+    )
+    cache_dir = None
+    if models_dir:
+        cache_path = Path(models_dir).expanduser()
+        if not cache_path.is_absolute():
+            raise RuntimeError(f"Models folder must be an absolute path: {models_dir!r}")
+        cache_path.mkdir(parents=True, exist_ok=True)
+        cache_dir = str(cache_path)
     _ensure_ffmpeg_on_path()
 
+    with _hf_offline(offline):
+        return _transcribe(
+            audio_path=audio_path,
+            participants_path=participants_path,
+            hf_token=hf_token,
+            whisper_source=whisper_source,
+            diar_source=diar_source,
+            cache_dir=cache_dir,
+            offline=offline,
+            progress=progress,
+        )
+
+
+def _transcribe(
+    *,
+    audio_path: Path,
+    participants_path: Path,
+    hf_token: Optional[str],
+    whisper_source: str,
+    diar_source: Optional[str],
+    cache_dir: Optional[str],
+    offline: bool,
+    progress,
+) -> Path:
     audio_path = Path(audio_path)
     participants_path = Path(participants_path)
 
@@ -867,9 +1013,8 @@ def transcribe(
     # only need pyannote to cluster the others on the R channel.
     channel_split, left_pcm, right_pcm = _load_channels_if_split(audio_path, audio_layout)
 
-    _p(f"Loading Whisper model {model_name}…")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    compute_type = "float16" if device == "cuda" else "float32"
+    _p(f"Loading Whisper model {whisper_source}…")
+    device, compute_type = _pick_device(torch)
     # Lightning auto-upgrades whisperx's bundled v1.5.4 checkpoint in memory
     # on every load and logs an INFO suggesting `upgrade_checkpoint`, which
     # fails on torch 2.6+ weights_only semantics (issue #7). Remove this
@@ -877,7 +1022,10 @@ def transcribe(
     logging.getLogger(
         "lightning.pytorch.utilities.migration.utils"
     ).setLevel(logging.ERROR)
-    model = whisperx.load_model(model_name, device=device, compute_type=compute_type)
+    model = whisperx.load_model(
+        whisper_source, device=device, compute_type=compute_type,
+        download_root=cache_dir, local_files_only=offline,
+    )
     diarize_model = None
 
     try:
@@ -904,6 +1052,7 @@ def transcribe(
             _p(f"Aligning words for speaker labelling (language={lang})…")
             align_model, align_metadata = whisperx.load_align_model(
                 language_code=lang, device=device,
+                model_dir=cache_dir, model_cache_only=offline,
             )
             result = whisperx.align(
                 result["segments"], align_model, align_metadata,
@@ -958,14 +1107,17 @@ def transcribe(
         # Fallback: pyannote diarization (when speaking events are absent or
         # unusable — e.g. recordings made before this branch, or non-Discord audio).
         if not used_speaking_events:
-            if hf_token:
+            # A local pipeline folder needs no HF token; the gated hub
+            # model does (even when cached, offline loads it from cache).
+            if diar_source or hf_token:
                 _p("Running speaker diarization (pyannote fallback)…")
                 try:
                     DiarizationPipeline, assign_word_speakers = _resolve_diarization_api(whisperx)
-                    diar_model_name = "pyannote/speaker-diarization-community-1"
+                    diar_model_name = diar_source or "pyannote/speaker-diarization-community-1"
                     try:
                         diarize_model = DiarizationPipeline(
-                            model_name=diar_model_name, token=hf_token, device=device
+                            model_name=diar_model_name, token=hf_token, device=device,
+                            cache_dir=cache_dir,
                         )
                     except TypeError:
                         diarize_model = DiarizationPipeline(
@@ -984,7 +1136,7 @@ def transcribe(
                     log.warning("Diarization failed: %s", e)
                     _p(f"Diarization failed: {e}")
             else:
-                _p("Skipping diarization (no HF token)")
+                _p("Skipping diarization (no HF token or local diarization model)")
 
         segments = result.get("segments", [])
 

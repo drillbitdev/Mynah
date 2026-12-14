@@ -198,6 +198,25 @@ You can skip this and add it later — it only matters at transcription time.
 
 ---
 
+## Local models and offline mode (optional)
+
+By default Mynah downloads model weights into the Hugging Face cache the
+first time it needs them. To use models you already have on disk, or to
+keep everything away from the network, open **Settings → Transcription**:
+
+| Setting | What it does |
+|---|---|
+| **Local Whisper model folder** | Path to a faster-whisper (CTranslate2) model folder — the one containing `model.bin`, e.g. a download of `Systran/faster-whisper-large-v3`. Overrides the Whisper model dropdown. |
+| **Local diarization model folder** | Path to a pyannote pipeline folder containing `config.yaml`. Enables the pyannote fallback **without** an HF token. |
+| **Models folder** | Where downloaded models are stored and loaded from, instead of `~/.cache/huggingface`. The prefetch step (`python -m mynah.prefetch`) downloads into it too. |
+| **Offline mode** | Never download anything at transcription time. Every model (Whisper, the word-alignment model, and pyannote if used) must already be on disk — run the prefetch once while online, or use local folders. |
+
+All paths must be absolute. On machines without an NVIDIA GPU, Whisper
+runs on the CPU with `int8` weights, which is several times faster than
+full precision with a negligible accuracy cost.
+
+---
+
 ## Day-to-day usage
 
 1. Join a Discord voice channel.

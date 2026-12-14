@@ -61,7 +61,7 @@ def _hf_token_env(token: Optional[str]):
                 os.environ[k] = v
 
 
-def _download_whisper(model_name: str, token: Optional[str]) -> bool:
+def _download_whisper(model_name: str, token: Optional[str], cache_dir: Optional[str] = None) -> bool:
     """Download Whisper weights into the HF cache.
 
     The `token` is propagated via the HUGGING_FACE_HUB_TOKEN env var so
@@ -74,20 +74,20 @@ def _download_whisper(model_name: str, token: Optional[str]) -> bool:
         from faster_whisper.utils import download_model
 
         with _hf_token_env(token):
-            download_model(model_name, cache_dir=None, local_files_only=False)
+            download_model(model_name, cache_dir=cache_dir, local_files_only=False)
         return True
     except Exception as e:
         print(f"    error: {type(e).__name__}: {e}", file=sys.stderr)
         return False
 
 
-def _snapshot(repo_id: str, token: Optional[str], gated: bool) -> bool:
+def _snapshot(repo_id: str, token: Optional[str], gated: bool, cache_dir: Optional[str] = None) -> bool:
     from huggingface_hub import snapshot_download
     from huggingface_hub.utils import HfHubHTTPError
 
     print(f"  > {repo_id}", flush=True)
     try:
-        snapshot_download(repo_id=repo_id, token=token)
+        snapshot_download(repo_id=repo_id, token=token, cache_dir=cache_dir)
         return True
     except HfHubHTTPError as e:
         status = getattr(getattr(e, "response", None), "status_code", None)
@@ -121,8 +121,19 @@ def main() -> int:
     token = cfg.hf_token or os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or None
     ok = True
 
+    # Settings -> Models folder: download there instead of the default
+    # Hugging Face cache, so transcription (which loads from the same
+    # folder) and offline mode find everything in one place.
+    cache_dir = cfg.models_dir or None
+    if cache_dir:
+        os.makedirs(cache_dir, exist_ok=True)
+        print(f"Models folder: {cache_dir}")
+
     print("Whisper model:")
-    ok &= _download_whisper(cfg.whisper_model, token=token)
+    if cfg.whisper_model_path:
+        print(f"  > using local folder {cfg.whisper_model_path} (nothing to download)")
+    else:
+        ok &= _download_whisper(cfg.whisper_model, token=token, cache_dir=cache_dir)
 
     # WhisperX word-alignment model. Required for per-word speaker labels
     # (the assign_word_speakers path); without it the transcript falls
@@ -132,16 +143,18 @@ def main() -> int:
     print("WhisperX alignment model (English):")
     try:
         import whisperx
-        whisperx.load_align_model(language_code="en", device="cpu")
+        whisperx.load_align_model(language_code="en", device="cpu", model_dir=cache_dir)
         print("  > whisperx:align:en (cached)")
     except Exception as e:
         print(f"  error: {type(e).__name__}: {e}", file=sys.stderr)
         ok = False
 
-    if token:
+    if cfg.diarization_model_path:
+        print(f"Pyannote diarization: using local folder {cfg.diarization_model_path} (nothing to download)")
+    elif token:
         print("Pyannote diarization models:")
         for repo in PYANNOTE_REPOS:
-            ok &= _snapshot(repo, token=token, gated=True)
+            ok &= _snapshot(repo, token=token, gated=True, cache_dir=cache_dir)
     else:
         print(
             "Pyannote models: skipped (no HF token in settings or HF_TOKEN env). "

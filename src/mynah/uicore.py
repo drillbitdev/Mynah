@@ -176,6 +176,13 @@ def apply_settings_atomically(c: Config, new_values: dict):
     c.check_updates = bool(
         new_values.get("check_updates", getattr(c, "check_updates", True))
     )
+    # Local-model settings: optional for the same reason (the legacy Tk
+    # dialog doesn't expose them, so absent keys keep the current value).
+    for key in ("whisper_model_path", "diarization_model_path", "models_dir"):
+        if key in new_values:
+            setattr(c, key, str(new_values[key] or "").strip())
+    if "offline_mode" in new_values:
+        c.offline_mode = bool(new_values["offline_mode"])
     return None
 
 

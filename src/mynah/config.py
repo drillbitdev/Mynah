@@ -262,6 +262,18 @@ class Config:
     discord_client_id: str = ""
     recordings_dir: str = field(default_factory=lambda: str(DEFAULT_RECORDINGS_DIR))
     whisper_model: str = _DEFAULT_WHISPER_MODEL
+    # Local model support. All empty/False = the historical behaviour
+    # (download into the default Hugging Face cache on first use).
+    # whisper_model_path: a local faster-whisper (CTranslate2) model
+    #   folder; overrides whisper_model when set.
+    # diarization_model_path: a local pyannote pipeline folder (with
+    #   config.yaml); enables diarization without an HF token.
+    # models_dir: where downloaded models are cached and loaded from.
+    # offline_mode: never touch the network for models.
+    whisper_model_path: str = ""
+    diarization_model_path: str = ""
+    models_dir: str = ""
+    offline_mode: bool = False
     audio_source: str = "mixed"  # one of: "mixed" | "mic_only" | "system_only"
     # Empty string = follow the Windows default playback device (the
     # historical behaviour). Set to a PortAudio device "name" string
