@@ -53,7 +53,10 @@ _AUDIO_SOURCE_LABELS = {
     "system_only": "System only (Discord output, no mic)",
 }
 _WHISPER_MODELS = ["large-v3-turbo", "large-v3", "medium", "small", "base"]
-_LOOPBACK_DEFAULT_LABEL = "(Windows default playback)"
+_LOOPBACK_DEFAULT_LABEL = (
+    "(Windows default playback)" if sys.platform == "win32"
+    else "(Discord app audio)"
+)
 
 # The only external pages the frontend may ask us to open. JS runs our own
 # code, but funnelling through an allowlist means a compromised/buggy
@@ -203,24 +206,50 @@ class MynahBackend:
                 log.warning(
                     "WhisperX not installed — transcription will be unavailable."
                 )
-            try:
-                import pyaudiowpatch  # noqa: F401
-            except ImportError:
-                if sys.platform == "win32":
-                    log.error(
-                        "PyAudioWPatch missing — install with: pip install PyAudioWPatch"
-                    )
+            from . import audio
+
+            if audio.pyaudio is None:
+                log.error("%s", audio._no_backend_error())
+            elif (
+                sys.platform == "darwin"
+                and self._config.audio_source != audio.SOURCE_MIC
+            ):
+                try:
+                    has_loopback = bool(audio.list_loopback_devices())
+                except Exception as e:
+                    log.warning("Could not list audio devices: %s", e)
+                    has_loopback = True  # don't nag on an enumeration hiccup
+                if not has_loopback:
+                    log.warning("%s", audio._no_loopback_message())
                 else:
-                    log.warning(
-                        "Recording is not supported on this platform yet "
-                        "(no audio capture backend); connecting to Discord "
-                        "and transcribing existing recordings still work."
-                    )
+                    self._check_mac_audio_permission()
             if not self._config.discord_client_id:
                 log.warning("Discord Client ID not configured. Open Settings.")
             self._emit_state()
 
         threading.Thread(target=probe, daemon=True, name="env-check").start()
+
+    def _check_mac_audio_permission(self) -> None:
+        """macOS: warn now if recording Discord would be silent, and show
+        the system-audio permission prompt at launch rather than at the
+        start of the first recording."""
+        try:
+            from . import _coreaudio, _processtap
+        except Exception:
+            return
+        problem = _coreaudio._permission_error()
+        if problem:
+            log.warning("%s", problem)
+            return
+        if (
+            _processtap.in_mac_app()
+            and _processtap.permission_status() == _processtap.PERMISSION_NOT_ASKED
+        ):
+            log.info("Asking macOS for permission to record Discord's audio…")
+            try:
+                _processtap.request_permission()
+            except Exception as e:
+                log.warning("Could not request the audio permission: %s", e)
 
     def _start_update_check(self) -> None:
         """Launch-time update check — only when the user has it enabled

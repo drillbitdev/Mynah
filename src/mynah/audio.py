@@ -1,4 +1,8 @@
-"""Audio capture: microphone + WASAPI loopback of the default output, mixed.
+"""Audio capture: microphone + system audio, mixed.
+
+System audio is a WASAPI loopback of an output device on Windows
+(PyAudioWPatch), and a virtual loopback input such as BlackHole on macOS
+(`_coreaudio`, a PyAudio-compatible layer over sounddevice).
 
 Each device is opened at its OWN native sample rate / channels / format, then
 resampled and converted to a canonical 48kHz stereo int16 stream at mix time.
@@ -8,6 +12,8 @@ Bluetooth devices, virtual cables, etc., that refuse fixed-format opens.
 from __future__ import annotations
 
 import logging
+import re
+import sys
 import threading
 import time
 import wave
@@ -17,14 +23,64 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-try:
-    import pyaudiowpatch as pyaudio
-except ImportError:  # not Windows: PyAudioWPatch is a win32-only dependency
-    # Keep the module importable so the rest of the app (UI, Discord
-    # connection, transcription) runs on macOS; recording itself raises
-    # a clear error in AudioRecorder.start() until a macOS capture
-    # backend exists.
-    pyaudio = None  # type: ignore[assignment]
+
+# Capture backend. Both expose the same PyAudio-style API. If neither
+# imports, the module still loads (UI, Discord and transcription keep
+# working) and AudioRecorder.start() raises a clear error.
+pyaudio = None
+if sys.platform == "darwin":
+    try:
+        from . import _coreaudio as pyaudio
+    except ImportError:  # sounddevice not installed
+        pass
+else:
+    # Windows. (Elsewhere this only succeeds under the test suite's
+    # pyaudiowpatch stub, which the capture tests rely on.)
+    try:
+        import pyaudiowpatch as pyaudio
+    except ImportError:
+        pass
+
+# Suffix on the Settings label of the device used when nothing is
+# configured. Decoration only: stripped again before matching.
+DEFAULT_DEVICE_TAG = " (Windows default)" if sys.platform == "win32" else " (default)"
+
+
+def _is_loopback_device(info: dict) -> bool:
+    """Can this device be recorded as "system audio"?"""
+    if sys.platform == "darwin":
+        from ._coreaudio import is_loopback_device
+
+        return is_loopback_device(info)
+    name = info.get("name") or ""
+    return "[Loopback]" in name or "loopback" in name.lower()
+
+
+def _no_backend_error() -> RuntimeError:
+    if sys.platform == "darwin":
+        return RuntimeError(
+            "Audio capture needs the 'sounddevice' package: "
+            "pip install sounddevice"
+        )
+    if sys.platform == "win32":
+        return RuntimeError(
+            "Audio capture needs PyAudioWPatch: pip install PyAudioWPatch"
+        )
+    return RuntimeError(f"Audio capture is not supported on {sys.platform}.")
+
+
+def _no_loopback_message() -> str:
+    if sys.platform == "darwin":
+        return (
+            "Can't find Discord's audio. Start the Discord desktop app, then "
+            "try again (Mynah records Discord directly on macOS 14.2+; on "
+            "older macOS install BlackHole: brew install --cask blackhole-2ch). "
+            "Or set Audio source to 'Mic only'."
+        )
+    return (
+        "Could not find a WASAPI loopback device. Make sure Windows "
+        "audio is working and at least one playback device is enabled."
+    )
 
 log = logging.getLogger(__name__)
 
@@ -49,14 +105,15 @@ VALID_SOURCES = {SOURCE_MIXED, SOURCE_MIC, SOURCE_SYS}
 
 
 def list_loopback_devices() -> "list[dict]":
-    """Enumerate every WASAPI loopback-capable device PortAudio can see.
+    """Enumerate every device that can be recorded as system audio:
+    WASAPI loopbacks on Windows, virtual inputs (BlackHole…) on macOS.
 
     Returns a list of dicts with three keys:
       ``raw_name`` — exact PortAudio device name (may collide with peers).
       ``index``   — PortAudio device index at enumeration time.
       ``label``   — disambiguated display string, suffixed with
                     ``" (#N)"`` when raw_name collides with another entry,
-                    plus ``" (Windows default)"`` for the current default.
+                    plus ``DEFAULT_DEVICE_TAG`` for the current default.
 
     The ``label`` is what gets shown in the Settings picker AND what
     gets persisted to config.json. Persisting the disambiguated label
@@ -64,7 +121,8 @@ def list_loopback_devices() -> "list[dict]":
     choice when two sinks share a name — e.g. two of the same monitor
     model on the same GPU both expose ``"Odyssey G70B [Loopback]"``.
     """
-    import pyaudiowpatch as pyaudio
+    if pyaudio is None:
+        raise _no_backend_error()
     pa = pyaudio.PyAudio()
     try:
         try:
@@ -78,9 +136,8 @@ def list_loopback_devices() -> "list[dict]":
                 d = pa.get_device_info_by_index(i)
             except OSError:
                 continue
-            name = d.get("name") or ""
-            if "[Loopback]" in name or "loopback" in name.lower():
-                raw.append({"raw_name": name, "index": int(d["index"])})
+            if _is_loopback_device(d):
+                raw.append({"raw_name": d.get("name") or "", "index": int(d["index"])})
 
         # Suffix duplicates with " (#N)" so the picker can disambiguate.
         # Count first so even the first occurrence of a duplicated name
@@ -101,7 +158,7 @@ def list_loopback_devices() -> "list[dict]":
             if base == default_loopback_name and (
                 name_counts[base] == 1 or seen.get(base) == 1
             ):
-                label = f"{label} (Windows default)"
+                label = f"{label}{DEFAULT_DEVICE_TAG}"
             out.append({
                 "raw_name": base,
                 "index": d["index"],
@@ -162,6 +219,9 @@ class AudioRecorder:
         # before subscribing to speaking events so all persisted
         # timestamps share a fixed time-zero.
         self._first_audio_time: Optional[float] = None
+        # Wall-clock time of each stream's first sample ("mic" / "sys"),
+        # used to line the two channels up when one side starts late.
+        self._stream_start: dict[str, float] = {}
 
     @property
     def first_audio_time(self) -> Optional[float]:
@@ -185,11 +245,7 @@ class AudioRecorder:
         if self._running:
             return
         if pyaudio is None:
-            raise RuntimeError(
-                "Audio capture is not available on this platform yet: it "
-                "needs PyAudioWPatch (Windows WASAPI loopback). macOS "
-                "capture support is still to come."
-            )
+            raise _no_backend_error()
         self._pa = pyaudio.PyAudio()
         self._mic_frames = []
         self._sys_frames = []
@@ -198,6 +254,7 @@ class AudioRecorder:
         # instance does not silently anchor a new recording to the
         # wall-clock time of a previous one's first sample.
         self._first_audio_time = None
+        self._stream_start = {}
 
         log.info("Audio source: %s", self.source)
 
@@ -267,10 +324,9 @@ class AudioRecorder:
             # Strip the " (Windows default)" tag if present — it's
             # informational, not part of the device name.
             base = self.loopback_device_name
-            if base.endswith(" (Windows default)"):
-                base = base[: -len(" (Windows default)")]
+            if base.endswith(DEFAULT_DEVICE_TAG):
+                base = base[: -len(DEFAULT_DEVICE_TAG)]
             # Parse a trailing " (#N)" if present (1-indexed).
-            import re
             m = re.search(r"\s\(#(\d+)\)\s*$", base)
             wanted_occurrence = 1
             if m:
@@ -283,17 +339,14 @@ class AudioRecorder:
                     d = self._pa.get_device_info_by_index(i)
                 except OSError:
                     continue
-                name = d.get("name") or ""
-                if name == base and (
-                    "[Loopback]" in name or "loopback" in name.lower()
-                ):
+                if (d.get("name") or "") == base and _is_loopback_device(d):
                     seen += 1
                     if seen == wanted_occurrence:
                         return d
             log.warning(
                 "Configured loopback device %r not found among enumerated "
                 "devices (matched %d of %d expected occurrences) — falling "
-                "back to Windows default playback loopback. Open "
+                "back to the default. Open "
                 "Settings → Loopback device to pick a currently-attached "
                 "device.",
                 self.loopback_device_name, seen, wanted_occurrence,
@@ -302,10 +355,7 @@ class AudioRecorder:
         try:
             return self._pa.get_default_wasapi_loopback()
         except OSError as e:
-            raise RuntimeError(
-                "Could not find a WASAPI loopback device. Make sure Windows "
-                "audio is working and at least one playback device is enabled."
-            ) from e
+            raise RuntimeError(_no_loopback_message()) from e
 
     def _open_native(self, info: dict, prefer_format: int, label: str):
         """Open a stream at the device's native rate/channels, trying both
@@ -342,6 +392,11 @@ class AudioRecorder:
                     frames_per_buffer=CHUNK_FRAMES,
                 )
                 np_dtype = np.float32 if fmt == pyaudio.paFloat32 else np.int16
+                # A macOS process tap runs at whatever rate Core Audio
+                # gives it and reports that once created; resampling must
+                # use the real rate, not the device's advertised one.
+                rate = int(getattr(stream, "actual_rate", rate))
+                channels = int(getattr(stream, "actual_channels", channels))
                 log.info(
                     "%s opened at %d Hz / %d ch / %s",
                     label, rate, channels,
@@ -357,8 +412,19 @@ class AudioRecorder:
         while self._running:
             try:
                 data = stream.read(CHUNK_FRAMES, exception_on_overflow=False)
+                if not data:  # a stopped macOS stream returns b""
+                    continue
                 if self._first_audio_time is None:
                     self._first_audio_time = time.time()
+                if label not in self._stream_start:
+                    # The block's first sample was captured one block
+                    # duration before read() handed it over.
+                    spec = self._mic_spec if label == "mic" else self._sys_spec
+                    block_seconds = 0.0
+                    if spec is not None:
+                        frame_bytes = spec.channels * np.dtype(spec.np_dtype).itemsize
+                        block_seconds = len(data) / frame_bytes / spec.rate
+                    self._stream_start[label] = time.time() - block_seconds
                 sink.append(data)
             except Exception as e:
                 # Record the failure so stop() can surface it, instead of
@@ -443,6 +509,36 @@ class AudioRecorder:
         self._write_mixed_wav(out_path)
         return out_path
 
+    # Start offsets below this are left alone: they are within the
+    # timing noise of measuring first-sample times from read() returns,
+    # and Windows WASAPI streams always start within it.
+    _ALIGN_MIN_SECONDS = 0.1
+
+    def _align_starts(self, mic: np.ndarray, sys_: np.ndarray):
+        """Pad the head of whichever stream started later with silence,
+        so both channels share time zero: the earlier stream's first
+        sample, which is also the speaking-event anchor
+        (`first_audio_time`). Without this a late-starting side is
+        shifted early by the gap (e.g. a macOS process tap that takes
+        ~1 s longer to start than the mic), mislabelling speakers.
+        """
+        mic_t = self._stream_start.get("mic")
+        sys_t = self._stream_start.get("sys")
+        if mic_t is None or sys_t is None:
+            return mic, sys_
+        offset = sys_t - mic_t
+        if abs(offset) < self._ALIGN_MIN_SECONDS:
+            return mic, sys_
+        pad = np.zeros(int(round(abs(offset) * TARGET_RATE)), dtype=np.int16)
+        log.info(
+            "%s started %.0f ms after %s; padding its start to keep the channels in sync",
+            "System audio" if offset > 0 else "Mic", abs(offset) * 1000,
+            "the mic" if offset > 0 else "system audio",
+        )
+        if offset > 0:
+            return mic, np.concatenate([pad, sys_])
+        return np.concatenate([pad, mic]), sys_
+
     def _write_mixed_wav(self, out_path: Path) -> None:
         """Write a 48 kHz stereo int16 WAV.
 
@@ -464,6 +560,7 @@ class AudioRecorder:
         )
 
         if self.source == SOURCE_MIXED:
+            mic, sys_ = self._align_starts(mic, sys_)
             mic_n = mic.shape[0]
             sys_n = sys_.shape[0]
             if mic_n == 0 and sys_n == 0:

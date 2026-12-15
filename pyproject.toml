@@ -30,6 +30,9 @@ dependencies = [
     # webview (WebView2 on Windows) with backend.py as the JS bridge.
     # pywebview pulls pythonnet/clr-loader on Windows automatically.
     "pywebview>=5.1",
+    # macOS audio capture (src/mynah/_coreaudio.py). The macOS wheels
+    # bundle PortAudio, so no Homebrew install is needed.
+    "sounddevice>=0.4.6; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

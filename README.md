@@ -96,7 +96,7 @@ produced alongside the transcript.
 
 | Resource | Minimum | Recommended | Notes |
 |---|---|---|---|
-| **OS** | Windows 10 1903+ | Windows 11 | WASAPI loopback + named-pipe IPC. No Linux/Mac support. |
+| **OS** | Windows 10 1903+ | Windows 11 | WASAPI loopback + named-pipe IPC. **macOS** works from source (dev mode, CPU transcription) — see [Running on macOS](#running-on-macos). No Linux support. |
 | **WebView2 Runtime** | — | — | Renders the UI; preinstalled on Windows 11 and current Windows 10. If it's genuinely missing the app falls back to a basic legacy UI ([download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)). |
 | **CPU** | Any 64-bit, last decade | Modern | The GPU does the heavy lifting during transcription. |
 | **RAM** | 8 GB | 16 GB | Whisper `large-v3` peaks around 5 GB. |
@@ -157,6 +157,51 @@ token is stored in the **Windows Credential Manager** (under
 automatically; you only do this once. The HF Token (if you add one)
 goes to the same place — none of the secrets are written to
 `config.json` on disk.
+
+---
+
+## Running on macOS
+
+macOS runs from source; there is no installer yet. Discord sign-in works
+the same as on Windows (the app talks to Discord's local socket and
+checks that it's really Discord via its code signature). Transcription
+runs on the CPU.
+
+```bash
+git clone https://github.com/ba1lly/Mynah.git && cd Mynah
+python3 -m venv .venv && .venv/bin/pip install -e .
+macos/build_app.sh          # builds dist/Mynah.app (needs Xcode command line tools)
+open dist/Mynah.app
+```
+
+Launch Mynah through **`dist/Mynah.app`**, not `python run.py`: macOS only
+lets an app record audio after asking permission, and it can only ask an
+app that says why it needs it. The launcher is that app — it runs this
+checkout's `.venv`, so rebuild it if you move the folder or recreate the
+venv. On first launch macOS asks to let Mynah record **system audio**
+(Discord) and, on the first recording, your **microphone**; allow both.
+To change them later: **System Settings → Privacy & Security →
+Microphone / Screen & System Audio Recording**.
+
+For transcription, also install the transcription stack (standard PyPI
+wheels — no CUDA index on macOS):
+`.venv/bin/pip install "torch==2.8.0" "torchaudio==2.8.0" "torchvision==0.23.0" "whisperx==3.8.6"`.
+
+### How Discord's audio is recorded
+
+On macOS 14.2 and later Mynah records **Discord's own audio output
+directly** with a Core Audio *process tap* — nothing to install and no
+audio rerouting. Only Discord is captured: everyone in the call plus
+Discord's own sounds (join/leave chimes, pings), never other apps. Your
+voice comes from the microphone on its own channel, exactly as on
+Windows. In **Settings → Loopback device** this source is called
+**Discord (app audio)** and is the default whenever Discord is running.
+
+On older macOS, use [BlackHole](https://github.com/ExistentialAudio/BlackHole)
+instead: `brew install --cask blackhole-2ch`, create a **Multi-Output
+Device** in Audio MIDI Setup with your headphones and BlackHole 2ch, set
+it as Discord's **Output Device**, and pick BlackHole in Mynah's
+**Loopback device** setting.
 
 ---
 
