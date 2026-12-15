@@ -21,8 +21,9 @@ def _candidate_crash_log_paths() -> list[Path]:
     unprivileged. In that case the crash log silently fails to write,
     which is exactly the failure mode the crash log exists to capture.
 
-    Fall back to `%LOCALAPPDATA%\\Mynah\\crash.log` (Windows)
-    or `~/.local/share/Mynah/crash.log` (POSIX dev), both of
+    Fall back to `%LOCALAPPDATA%\\Mynah\\crash.log` (Windows),
+    `~/Library/Logs/Mynah/crash.log` (macOS) or
+    `~/.local/share/Mynah/crash.log` (other POSIX), all of
     which are reliably writable by the user the process runs as.
     """
     from .config import app_root
@@ -32,11 +33,27 @@ def _candidate_crash_log_paths() -> list[Path]:
         local = os.environ.get("LOCALAPPDATA")
         if local:
             candidates.append(Path(local) / "Mynah" / "crash.log")
+    elif sys.platform == "darwin":
+        candidates.append(Path.home() / "Library" / "Logs" / "Mynah" / "crash.log")
     else:
         candidates.append(
             Path.home() / ".local" / "share" / "Mynah" / "crash.log"
         )
     return candidates
+
+
+def _open_path(path: Path) -> None:
+    """Open a file with the OS default handler (best effort)."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))  # noqa: S606
+        else:
+            import subprocess
+
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.Popen([opener, str(path)])
+    except Exception:
+        pass
 
 
 def _write_crash_log(exc: BaseException) -> Optional[Path]:
@@ -123,16 +140,21 @@ def main() -> int:
             # beyond the stdlib, so degrade instead of dying.
             logging.warning(
                 "Web UI unavailable (%s); falling back to legacy Tk UI. "
-                "Run start.ps1 to install pywebview.", e,
+                "Reinstall dependencies (pip install -e .) to get pywebview.", e,
             )
             return _run_legacy_tk_ui()
         except Exception as e:
-            # Most likely: WebView2 runtime genuinely absent, so the
-            # edgechromium backend refused to start. Same degrade path.
+            # Most likely: WebView2 runtime genuinely absent (Windows) or
+            # pyobjc missing (macOS), so the webview backend refused to
+            # start. Same degrade path.
+            hint = (
+                "Install the Microsoft Edge WebView2 runtime for the new UI."
+                if sys.platform == "win32"
+                else "Check that pywebview's platform dependencies are installed."
+            )
             logging.warning(
-                "Web UI failed to start (%s); falling back to legacy Tk UI. "
-                "Install the Microsoft Edge WebView2 runtime for the new UI.",
-                e,
+                "Web UI failed to start (%s); falling back to legacy Tk UI. %s",
+                e, hint,
             )
             return _run_legacy_tk_ui()
     except BaseException as exc:  # noqa: BLE001
@@ -168,10 +190,7 @@ def main() -> int:
                     f"{message}\n\nOpen the crash log now?",
                     icon=messagebox.ERROR,
                 ):
-                    try:
-                        os.startfile(str(log_path))  # noqa: S606
-                    except Exception:
-                        pass
+                    _open_path(log_path)
             else:
                 messagebox.showerror("Mynah — fatal error", message)
             root.destroy()

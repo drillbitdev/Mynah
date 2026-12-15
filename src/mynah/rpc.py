@@ -1,6 +1,7 @@
 """Discord RPC client with full OAuth (AUTHORIZE + AUTHENTICATE) flow.
 
-Talks to Discord's local named pipe (\\\\.\\pipe\\discord-ipc-*) and exchanges
+Talks to Discord's local named pipe (\\\\.\\pipe\\discord-ipc-*) on Windows,
+or its Unix socket ($TMPDIR/discord-ipc-*, see ipc_unix.py) on macOS, and exchanges
 the AUTHORIZE code for an OAuth token at https://discord.com/api/oauth2/token.
 
 Required scopes for participant tracking + speaking events: rpc,
@@ -33,7 +34,9 @@ import json
 import logging
 import os
 import secrets
+import select
 import struct
+import sys
 import threading
 import time
 import uuid
@@ -594,6 +597,9 @@ class DiscordRPC:
          and guarantees a consistent allow-list for the
         duration of one scan.
         """
+        if sys.platform != "win32":
+            return self._open_unix_socket()
+
         import pywintypes
         import win32file
 
@@ -648,9 +654,40 @@ class DiscordRPC:
             raise last_verify_error
         return False
 
-    def _write(self, opcode: int, payload: dict) -> None:
-        import win32file
+    def _open_unix_socket(self) -> bool:
+        """macOS/Linux counterpart of the named-pipe scan above.
 
+        Same contract: return True at the first socket whose server is
+        verified as Discord, keep scanning past rejected ones, re-raise
+        the last rejection if nothing verified, False if nothing listens.
+        """
+        from . import ipc_unix
+
+        last_verify_error: Optional[RpcError] = None
+        for path in ipc_unix.socket_paths():
+            self.pipe = None
+            sock = ipc_unix.connect(path)
+            if sock is None:
+                continue
+            # Assign before verifying so connect()'s cleanup closes the
+            # socket if verification raises something unexpected.
+            self.pipe = sock
+            try:
+                image = ipc_unix.verify_peer(sock)
+            except ipc_unix.PeerRejected as e:
+                last_verify_error = RpcError(str(e))
+                log.warning("%s failed peer verification (%s); continuing.", path, e)
+                self.pipe = None
+                sock.close()
+                continue
+            log.info("Opened Discord socket %s (peer %s)", path, image)
+            return True
+
+        if last_verify_error is not None:
+            raise last_verify_error
+        return False
+
+    def _write(self, opcode: int, payload: dict) -> None:
         if self.pipe is None:
             raise RpcError("RPC pipe is not open")
 
@@ -659,7 +696,73 @@ class DiscordRPC:
         with self._write_lock:
             if self.pipe is None:  # re-check under lock; close() may have just nulled it
                 raise RpcError("RPC pipe is not open")
+            if sys.platform != "win32":
+                try:
+                    self.pipe.sendall(header + data)
+                except OSError as e:
+                    raise RpcError(f"RPC socket write failed: {e}") from e
+                return
+            import win32file
+
             win32file.WriteFile(self.pipe, header + data)
+
+    # Unix socket reads: how long one select() waits before re-checking
+    # that close() hasn't run, and how long a frame may stall once its
+    # first byte has arrived before the connection is treated as dead.
+    _SOCKET_POLL_SLICE = 0.25
+    _SOCKET_MID_FRAME_TIMEOUT = 10.0
+
+    def _recv_exact(self, n: int, deadline: Optional[float], frame_started: bool) -> bytes:
+        """Read exactly `n` bytes from the Unix socket.
+
+        Raises _PipeReadIdle only if `deadline` passes before the frame
+        has begun (no bytes consumed), so an idle tick never drops part
+        of a frame. Once a frame has started, keep reading until it is
+        complete, giving up after _SOCKET_MID_FRAME_TIMEOUT of silence.
+        """
+        buf = bytearray()
+        stall_deadline: Optional[float] = None
+        while len(buf) < n:
+            sock = self.pipe
+            if sock is None:
+                raise RpcError("RPC pipe is not open")
+            started = frame_started or bool(buf)
+            now = time.time()
+            if started:
+                if stall_deadline is None:
+                    stall_deadline = now + self._SOCKET_MID_FRAME_TIMEOUT
+                limit = stall_deadline
+            else:
+                limit = deadline
+            if limit is not None and now >= limit:
+                if started:
+                    raise RpcError("RPC socket stalled mid-frame")
+                raise _PipeReadIdle("RPC socket read timed out waiting for header")
+            wait = self._SOCKET_POLL_SLICE
+            if limit is not None:
+                wait = min(wait, max(0.0, limit - now))
+            try:
+                ready, _, _ = select.select([sock], [], [], wait)
+            except (OSError, ValueError) as e:  # closed underneath us
+                raise RpcError(f"RPC socket closed: {e}") from e
+            if not ready:
+                continue
+            try:
+                chunk = sock.recv(n - len(buf))
+            except OSError as e:
+                raise RpcError(f"RPC socket read failed: {e}") from e
+            if not chunk:
+                raise RpcError("Pipe closed")
+            buf += chunk
+            stall_deadline = None
+        return bytes(buf)
+
+    def _read_frame_unix(self, deadline: Optional[float]) -> Tuple[int, bytes]:
+        header = self._recv_exact(8, deadline, frame_started=False)
+        opcode, length = struct.unpack("<II", header)
+        if length > _MAX_FRAME_BYTES:
+            raise RpcError(f"Refusing oversized IPC frame ({length} bytes)")
+        return opcode, self._recv_exact(length, deadline, frame_started=True)
 
     def _read_frame(self, deadline: Optional[float] = None) -> Tuple[int, bytes]:
         """Read one IPC frame. Returns (opcode, raw_payload_bytes).
@@ -675,11 +778,13 @@ class DiscordRPC:
         the OS pipe read regardless of its timeout parameter, which is
         how a wedged Discord could leave "Connecting…" stuck forever.
         """
-        import win32file
-        import win32pipe
-
         if self.pipe is None:
             raise RpcError("RPC pipe is not open")
+        if sys.platform != "win32":
+            return self._read_frame_unix(deadline)
+
+        import win32file
+        import win32pipe
 
         if deadline is not None:
             # Poll for the header bytes so we can honor the deadline.
@@ -1335,9 +1440,12 @@ class DiscordRPC:
         pipe = self.pipe
         self.pipe = None
         if pipe is not None:
-            import win32file
             try:
-                win32file.CloseHandle(pipe)
+                if sys.platform != "win32":
+                    pipe.close()
+                else:
+                    import win32file
+                    win32file.CloseHandle(pipe)
             except Exception:
                 pass
         self.connected = False

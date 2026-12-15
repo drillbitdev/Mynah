@@ -206,9 +206,16 @@ class MynahBackend:
             try:
                 import pyaudiowpatch  # noqa: F401
             except ImportError:
-                log.error(
-                    "PyAudioWPatch missing — install with: pip install PyAudioWPatch"
-                )
+                if sys.platform == "win32":
+                    log.error(
+                        "PyAudioWPatch missing — install with: pip install PyAudioWPatch"
+                    )
+                else:
+                    log.warning(
+                        "Recording is not supported on this platform yet "
+                        "(no audio capture backend); connecting to Discord "
+                        "and transcribing existing recordings still work."
+                    )
             if not self._config.discord_client_id:
                 log.warning("Discord Client ID not configured. Open Settings.")
             self._emit_state()

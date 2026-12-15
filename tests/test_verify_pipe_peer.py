@@ -37,6 +37,14 @@ import pytest
 from mynah.rpc import DiscordRPC, RpcError
 
 
+@pytest.fixture(autouse=True)
+def _windows_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Everything in this file exercises the Windows named-pipe path
+    (with pywin32 stubbed by conftest). Pretend to be Windows so
+    `_open_pipe` doesn't route to the macOS Unix-socket transport."""
+    monkeypatch.setattr(sys, "platform", "win32")
+
+
 SQUIRREL_PATH = r"C:\Users\u\AppData\Local\Discord\app-1.0.9051\Discord.exe"
 SQUIRREL_CANARY = (
     r"C:\Users\u\AppData\Local\DiscordCanary\app-1.0.9051\DiscordCanary.exe"

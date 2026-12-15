@@ -157,10 +157,18 @@ def run() -> int:
     backend._start_environment_check()
     backend._start_update_check()
 
-    # Force the Chromium-based backend: pywebview's MSHTML fallback is the
-    # IE engine and cannot render the frontend. WebView2 ships with
-    # Windows 11 and current Windows 10; if it's genuinely absent this
-    # raises and app.main() falls back to the legacy Tk UI with a clear
-    # log message.
-    webview.start(gui="edgechromium")
+    webview.start(gui=_webview_gui())
     return 0
+
+
+def _webview_gui():
+    """The pywebview backend to force on this platform.
+
+    Windows: force the Chromium-based backend — pywebview's MSHTML
+    fallback is the IE engine and cannot render the frontend. WebView2
+    ships with Windows 11 and current Windows 10; if it's genuinely
+    absent start() raises and app.main() falls back to the legacy Tk UI.
+    Elsewhere: None lets pywebview pick its native backend (WKWebView
+    via Cocoa on macOS).
+    """
+    return "edgechromium" if sys.platform == "win32" else None

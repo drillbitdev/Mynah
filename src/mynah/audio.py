@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-import pyaudiowpatch as pyaudio
+try:
+    import pyaudiowpatch as pyaudio
+except ImportError:  # not Windows: PyAudioWPatch is a win32-only dependency
+    # Keep the module importable so the rest of the app (UI, Discord
+    # connection, transcription) runs on macOS; recording itself raises
+    # a clear error in AudioRecorder.start() until a macOS capture
+    # backend exists.
+    pyaudio = None  # type: ignore[assignment]
 
 log = logging.getLogger(__name__)
 
@@ -177,6 +184,12 @@ class AudioRecorder:
     def start(self) -> None:
         if self._running:
             return
+        if pyaudio is None:
+            raise RuntimeError(
+                "Audio capture is not available on this platform yet: it "
+                "needs PyAudioWPatch (Windows WASAPI loopback). macOS "
+                "capture support is still to come."
+            )
         self._pa = pyaudio.PyAudio()
         self._mic_frames = []
         self._sys_frames = []
