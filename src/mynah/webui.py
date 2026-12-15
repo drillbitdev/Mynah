@@ -126,6 +126,37 @@ def _wire_logging(backend: MynahBackend) -> None:
     _attach_file_log(root_logger)
 
 
+# --bg of the dark and light themes in web/app.css.
+_DARK_BG = "#131316"
+_LIGHT_BG = "#f1efe9"
+
+
+def system_prefers_dark() -> bool:
+    """Whether the OS is in dark mode right now (dark if unknown).
+
+    The web UI follows the OS itself (CSS prefers-color-scheme); this
+    only picks the window's background before the page has painted.
+    """
+    try:
+        if sys.platform == "darwin":
+            from Foundation import NSUserDefaults
+
+            style = NSUserDefaults.standardUserDefaults().stringForKey_("AppleInterfaceStyle")
+            return str(style or "").lower() == "dark"
+        if sys.platform == "win32":
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return value == 0
+    except Exception as e:  # noqa: BLE001
+        log.debug("Could not read the OS appearance (%s); assuming dark", e)
+    return True
+
+
 def run() -> int:
     import webview  # deferred: keeps `import mynah.webui` cheap for tooling
 
@@ -145,9 +176,10 @@ def run() -> int:
         width=900,
         height=720,
         min_size=(760, 560),
-        # Matches the frontend's dark default so the first paint isn't a
-        # white flash before the stylesheet loads.
-        background_color="#101014",
+        # Matches the frontend's theme for the current OS appearance so
+        # the first paint isn't a flash of the wrong colour before the
+        # stylesheet loads.
+        background_color=_DARK_BG if system_prefers_dark() else _LIGHT_BG,
     )
     backend._attach_window(window)
     window.events.closing += backend._on_window_closing
@@ -157,8 +189,26 @@ def run() -> int:
     backend._start_environment_check()
     backend._start_update_check()
 
-    webview.start(gui=_webview_gui())
+    on_started = None
+    if sys.platform == "darwin":
+        on_started = _menu_bar_installer(backend, window)
+
+    webview.start(on_started, gui=_webview_gui())
     return 0
+
+
+def _menu_bar_installer(backend: MynahBackend, window):
+    """macOS: the menu bar item, installed once the Cocoa loop runs.
+
+    Returns None (no menu bar; closing the window quits, as before) if
+    PyObjC's AppKit bindings can't be imported.
+    """
+    try:
+        from ._menubar_mac import MenuBar
+    except Exception as e:  # noqa: BLE001
+        log.warning("No menu bar item (%s)", e)
+        return None
+    return MenuBar(backend, window).install_from_thread
 
 
 def _webview_gui():

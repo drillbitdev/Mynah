@@ -30,7 +30,7 @@ import webbrowser
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from . import __version__, secrets_store
 from .config import Config, OAuthToken
@@ -156,6 +156,13 @@ class MynahBackend:
     def __init__(self, config: Config):
         self._config = config
         self._window: Any = None  # injected by webui.attach_window()
+        # Called with (event, payload) for every event sent to the page
+        # except log lines; the macOS menu bar listens here. Listeners
+        # run on whichever thread emitted the event.
+        self._listeners: list[Callable[[str, dict], None]] = []
+        # Set by the menu bar: closing the window hides it instead of
+        # quitting (Quit is in the menu bar menu).
+        self.hide_on_close: Optional[Callable[[], None]] = None
         self._lock = threading.RLock()
 
         self._rpc: Optional[DiscordRPC] = None
@@ -465,6 +472,10 @@ class MynahBackend:
         """
         if self._closing:
             return True
+        if self.hide_on_close is not None:
+            # The app lives on in the menu bar, recording included.
+            self.hide_on_close()
+            return False
         if self._has_active_session():
             self._emit_event("confirm-close", {})
             return False
@@ -480,7 +491,19 @@ class MynahBackend:
 
     # ---- event plumbing ----
 
+    def add_listener(self, listener: Callable[[str, dict], None]) -> None:
+        self._listeners.append(listener)
+
+    def has_active_session(self) -> bool:
+        return self._has_active_session()
+
     def _emit_event(self, event: str, payload: dict) -> None:
+        if event != "log":
+            for listener in list(self._listeners):
+                try:
+                    listener(event, payload)
+                except Exception:
+                    log.exception("Event listener failed")
         window = self._window
         if window is None:
             return

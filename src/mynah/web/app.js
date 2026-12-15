@@ -44,6 +44,9 @@ function handleEvent(event, payload) {
     case "error":
       toast(`${payload.title}: ${payload.message}`, "err", 10000);
       break;
+    case "open-settings":
+      openSettings();
+      break;
     case "confirm-close":
       $("#overlay-close").hidden = false;
       break;
@@ -311,35 +314,11 @@ function toast(message, kind = "info", ttl = 6000) {
 }
 
 /* -------------------------------- theme --------------------------------- */
-
-const THEME_ORDER = ["system", "light", "dark"];
-
-function applyTheme(pref) {
-  const sysDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const effective = pref === "system" ? (sysDark ? "dark" : "light") : pref;
-  document.documentElement.dataset.theme = effective;
-  $("#theme-icon-system").hidden = pref !== "system";
-  $("#theme-icon-light").hidden = pref !== "light";
-  $("#theme-icon-dark").hidden = pref !== "dark";
-  $("#btn-theme").title = `Theme: ${pref}`;
-}
-
+// Light/dark follows the OS appearance through the CSS
+// prefers-color-scheme media query; there is no in-app switch. Drop the
+// choice the old switch stored so it can't linger.
 function initTheme() {
-  let pref = localStorage.getItem("mynah-theme") || "system";
-  if (!THEME_ORDER.includes(pref)) pref = "system";
-  applyTheme(pref);
-  window
-    .matchMedia("(prefers-color-scheme: dark)")
-    .addEventListener("change", () => {
-      const cur = localStorage.getItem("mynah-theme") || "system";
-      if (cur === "system") applyTheme("system");
-    });
-  $("#btn-theme").addEventListener("click", () => {
-    const cur = localStorage.getItem("mynah-theme") || "system";
-    const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
-    localStorage.setItem("mynah-theme", next);
-    applyTheme(next);
-  });
+  try { localStorage.removeItem("mynah-theme"); } catch (_) { /* no storage */ }
 }
 
 /* ------------------------------- settings -------------------------------- */

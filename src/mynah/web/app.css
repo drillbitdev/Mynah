@@ -15,7 +15,7 @@
 }
 
 /* ---- dark (default) ---- */
-:root, :root[data-theme="dark"] {
+:root {
   color-scheme: dark;
   --bg: #131316;
   --bg-grad: radial-gradient(1200px 600px at 75% -10%, #1c1b22 0%, #131316 55%);
@@ -40,30 +40,32 @@
   --scan: rgba(255, 255, 255, 0.022);
 }
 
-/* ---- light ---- */
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f1efe9;
-  --bg-grad: radial-gradient(1200px 600px at 75% -10%, #faf8f2 0%, #f1efe9 55%);
-  --surface: #fbfaf6;
-  --surface-2: #f1efe8;
-  --line: #d9d6cc;
-  --line-soft: #e4e1d8;
-  --text: #211f1c;
-  --muted: #6f6d66;
-  --faint: #a3a098;
-  --accent: #b97508;
-  --accent-ink: #fffdf7;
-  --accent-soft: rgba(185, 117, 8, 0.1);
-  --rec: #d92f2f;
-  --rec-soft: rgba(217, 47, 47, 0.1);
-  --ok: #1d9d54;
-  --warn: #b97508;
-  --err: #c43030;
-  --led-off: #d4d1c7;
-  --shadow: 0 10px 28px rgba(60, 55, 40, 0.14);
-  --grain-opacity: 0.035;
-  --scan: rgba(0, 0, 0, 0.018);
+/* ---- light: follows the OS appearance (no in-app switch) ---- */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f1efe9;
+    --bg-grad: radial-gradient(1200px 600px at 75% -10%, #faf8f2 0%, #f1efe9 55%);
+    --surface: #fbfaf6;
+    --surface-2: #f1efe8;
+    --line: #d9d6cc;
+    --line-soft: #e4e1d8;
+    --text: #211f1c;
+    --muted: #6f6d66;
+    --faint: #a3a098;
+    --accent: #b97508;
+    --accent-ink: #fffdf7;
+    --accent-soft: rgba(185, 117, 8, 0.1);
+    --rec: #d92f2f;
+    --rec-soft: rgba(217, 47, 47, 0.1);
+    --ok: #1d9d54;
+    --warn: #b97508;
+    --err: #c43030;
+    --led-off: #d4d1c7;
+    --shadow: 0 10px 28px rgba(60, 55, 40, 0.14);
+    --grain-opacity: 0.035;
+    --scan: rgba(0, 0, 0, 0.018);
+  }
 }
 
 /* ============================ base ============================ */

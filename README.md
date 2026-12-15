@@ -192,6 +192,18 @@ wheels — no CUDA index on macOS), plus `mlx-whisper` on Apple Silicon:
 .venv/bin/pip install "mlx-whisper==0.4.3"   # Apple Silicon only
 ```
 
+### Menu bar
+
+On macOS Mynah also lives in the menu bar (the waveform icon; it shows
+the elapsed time while recording). Its menu connects to Discord, starts
+and stops recordings (Start Recording… shows the same consent prompt as
+the window), transcribes the latest or any recent recording, opens
+transcripts and the recordings folder, and opens the window or Settings.
+Closing the window keeps Mynah — and any recording — running in the
+menu bar, and the Dock icon only shows while the window is open. Quit
+from the menu bar menu or with Cmd-Q. The window follows the system's
+light or dark appearance.
+
 ### Fast transcription on Apple Silicon
 
 faster-whisper, which WhisperX normally uses, can't use the Apple GPU.
