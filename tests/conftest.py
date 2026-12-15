@@ -51,3 +51,20 @@ except ImportError:
     _install_stub("tkinter.filedialog")
     _install_stub("tkinter.messagebox")
     _install_stub("tkinter.scrolledtext")
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_mlx_by_default(monkeypatch):
+    """Make engine "auto" mean faster-whisper in every test.
+
+    On an Apple Silicon Mac with mlx-whisper installed, auto mode picks
+    MLX, which would make transcription tests depend on the machine (and
+    try to download a model). Tests of the MLX path opt back in by
+    patching `mlx_available` themselves.
+    """
+    from mynah import _mlxwhisper
+
+    monkeypatch.setattr(_mlxwhisper, "mlx_available", lambda: False)

@@ -105,6 +105,7 @@ class TestTranscriptionKwargs:
             "diarization_model_path": None,
             "models_dir": None,
             "offline": False,
+            "engine": "auto",
         }
 
     def test_local_settings_passed_through(self) -> None:

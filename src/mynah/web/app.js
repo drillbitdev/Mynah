@@ -357,6 +357,7 @@ async function openSettings() {
   $("#set-diar-path").value = v.diarization_model_path || "";
   $("#set-models-dir").value = v.models_dir || "";
   $("#set-offline").checked = !!v.offline_mode;
+  fillSelect($("#set-engine"), o.transcription_engines, v.transcription_engine);
   fillSelect($("#set-source"), o.audio_sources, v.audio_source);
 
   const loopOpts = [
@@ -397,6 +398,7 @@ async function saveSettings() {
     diarization_model_path: $("#set-diar-path").value,
     models_dir: $("#set-models-dir").value,
     offline_mode: $("#set-offline").checked,
+    transcription_engine: $("#set-engine").value,
     audio_source: $("#set-source").value,
     recordings_dir: $("#set-recdir").value,
     loopback_device_name: $("#set-loopback").value || null,

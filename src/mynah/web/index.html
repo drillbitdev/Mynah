@@ -165,7 +165,9 @@
         <input class="input" id="set-hf-token" type="password" autocomplete="off">
         <label class="field-label" for="set-model">Whisper model</label>
         <select class="input" id="set-model"></select>
-        <label class="field-label" for="set-model-path">Local Whisper model folder <span class="opt">optional — overrides the model above</span></label>
+        <label class="field-label" for="set-engine">Transcription engine</label>
+        <select class="input" id="set-engine"></select>
+        <label class="field-label" for="set-model-path">Local Whisper model folder <span class="opt">optional — overrides the model above; a faster-whisper (CTranslate2) or MLX model</span></label>
         <input class="input" id="set-model-path" type="text" autocomplete="off" placeholder="/path/to/faster-whisper-large-v3-turbo">
         <label class="field-label" for="set-diar-path">Local diarization model folder <span class="opt">optional — pyannote pipeline with config.yaml; no HF token needed</span></label>
         <input class="input" id="set-diar-path" type="text" autocomplete="off">

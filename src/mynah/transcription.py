@@ -7,9 +7,12 @@ import logging
 import os
 import re
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
+
+from . import _mlxwhisper
 
 # Same scrubbing policy as gui._scrub. Lifted here so transcript output is
 # protected from log-injection / line-break spoofing via Discord display
@@ -262,6 +265,99 @@ def _pick_device(torch_mod) -> tuple[str, str]:
     return "cpu", "int8"
 
 
+# Speech-to-text engines. "auto" uses MLX (Apple GPU) on an Apple Silicon
+# Mac with mlx-whisper installed and faster-whisper everywhere else.
+ENGINE_AUTO = "auto"
+ENGINE_MLX = "mlx"
+ENGINE_FASTER_WHISPER = "faster-whisper"
+ENGINES = (ENGINE_AUTO, ENGINE_MLX, ENGINE_FASTER_WHISPER)
+
+
+def _choose_engine(
+    engine: str, model_name: str, whisper_model_path: Optional[str],
+) -> tuple[str, str]:
+    """Pick the Whisper engine and the model source to hand it.
+
+    Returns (engine, source): source is a local folder or a model name /
+    hub repo id. A local folder decides the engine by its format (a
+    CTranslate2 folder has model.bin; an MLX one has config.json plus
+    weights.safetensors or weights.npz). Raises RuntimeError with a
+    user-facing message when the settings can't work together.
+    """
+    if engine not in ENGINES:
+        raise RuntimeError(
+            f"Unknown transcription engine {engine!r}; expected one of {list(ENGINES)}"
+        )
+    mlx_ok = _mlxwhisper.mlx_available()
+    if engine == ENGINE_MLX and not mlx_ok:
+        raise RuntimeError(
+            "The MLX engine needs an Apple Silicon Mac with mlx-whisper "
+            "installed (pip install mlx-whisper). Set the engine to "
+            "Automatic to use faster-whisper instead."
+        )
+
+    if whisper_model_path:
+        p = _validate_local_model_dir_any(whisper_model_path)
+        if (p / "model.bin").is_file():
+            if engine == ENGINE_MLX:
+                raise RuntimeError(
+                    f"Whisper model folder {p} is a faster-whisper (CTranslate2) "
+                    f"model, which the MLX engine can't load. Pick an MLX model "
+                    f"folder (config.json + weights.safetensors) or set the "
+                    f"engine to Automatic."
+                )
+            return ENGINE_FASTER_WHISPER, str(p)
+        if _mlxwhisper.is_mlx_model_dir(p):
+            if engine == ENGINE_FASTER_WHISPER:
+                raise RuntimeError(
+                    f"Whisper model folder {p} is an MLX model, which "
+                    f"faster-whisper can't load. Pick a CTranslate2 folder "
+                    f"(with model.bin) or set the engine to Automatic."
+                )
+            if not mlx_ok:
+                raise RuntimeError(
+                    f"Whisper model folder {p} is an MLX model, which only "
+                    f"runs on an Apple Silicon Mac with mlx-whisper installed. "
+                    f"Pick a faster-whisper (CTranslate2) folder with model.bin."
+                )
+            return ENGINE_MLX, str(p)
+        raise RuntimeError(
+            f"Whisper model folder {p} is neither a faster-whisper model "
+            f"(model.bin) nor an MLX model (config.json + weights.safetensors)."
+        )
+
+    _validate_model_name(model_name)
+    name = model_name.strip()
+    if engine == ENGINE_FASTER_WHISPER or not mlx_ok:
+        return ENGINE_FASTER_WHISPER, name
+    repo = _mlxwhisper.mlx_repo_for(name)
+    if repo is None and engine == ENGINE_MLX:
+        if _HF_REPO_RE.match(name):
+            # An explicit engine choice: trust the user that it's MLX.
+            return ENGINE_MLX, name
+        raise RuntimeError(
+            f"Whisper model {name!r} has no MLX version. Pick another model "
+            f"or set the engine to Automatic."
+        )
+    if repo is None:
+        log.info("No MLX version of %s; using faster-whisper", name)
+        return ENGINE_FASTER_WHISPER, name
+    return ENGINE_MLX, repo
+
+
+def _validate_local_model_dir_any(path: str) -> Path:
+    """`_validate_local_model_dir` without the required-file check: the
+    folder's contents pick the engine in `_choose_engine`."""
+    if not isinstance(path, str) or not path.strip():
+        raise RuntimeError("Whisper model folder is empty")
+    p = Path(path.strip()).expanduser()
+    if not p.is_absolute():
+        raise RuntimeError(f"Whisper model folder must be an absolute path: {path!r}")
+    if not p.is_dir():
+        raise RuntimeError(f"Whisper model folder does not exist: {p}")
+    return p
+
+
 def transcription_kwargs(cfg) -> dict:
     """Build the model-related `transcribe()` kwargs from a Config.
 
@@ -275,6 +371,7 @@ def transcription_kwargs(cfg) -> dict:
         "diarization_model_path": cfg.diarization_model_path or None,
         "models_dir": cfg.models_dir or None,
         "offline": bool(cfg.offline_mode),
+        "engine": getattr(cfg, "transcription_engine", ENGINE_AUTO) or ENGINE_AUTO,
     }
 
 
@@ -1019,6 +1116,7 @@ def transcribe(
     diarization_model_path: Optional[str] = None,
     models_dir: Optional[str] = None,
     offline: bool = False,
+    engine: str = ENGINE_AUTO,
 ) -> Path:
     """Transcribe audio_path, map speakers using participants_path, write transcript.
 
@@ -1030,6 +1128,9 @@ def transcribe(
     models_dir: folder that model downloads are cached in (and loaded
         from), instead of the default Hugging Face cache.
     offline: never touch the network; every model must already be on disk.
+    engine: "auto", "mlx" or "faster-whisper" for the speech-to-text
+        step (see `_choose_engine`); alignment and speaker labelling are
+        the same for both.
     Returns the path to the written transcript .txt.
     """
     if not whisperx_available():
@@ -1037,13 +1138,7 @@ def transcribe(
             "WhisperX is not installed. Run: "
             "pip install git+https://github.com/m-bain/whisperx.git"
         )
-    if whisper_model_path:
-        whisper_source = str(_validate_local_model_dir(
-            whisper_model_path, "model.bin", "Whisper model",
-        ))
-    else:
-        _validate_model_name(model_name)
-        whisper_source = model_name
+    engine, whisper_source = _choose_engine(engine, model_name, whisper_model_path)
     diar_source = (
         str(_validate_local_model_dir(
             diarization_model_path, "config.yaml", "Diarization model",
@@ -1064,6 +1159,7 @@ def transcribe(
             audio_path=audio_path,
             participants_path=participants_path,
             hf_token=hf_token,
+            engine=engine,
             whisper_source=whisper_source,
             diar_source=diar_source,
             cache_dir=cache_dir,
@@ -1077,6 +1173,7 @@ def _transcribe(
     audio_path: Path,
     participants_path: Path,
     hf_token: Optional[str],
+    engine: str,
     whisper_source: str,
     diar_source: Optional[str],
     cache_dir: Optional[str],
@@ -1137,7 +1234,6 @@ def _transcribe(
     # only need pyannote to cluster the others on the R channel.
     channel_split, left_pcm, right_pcm = _load_channels_if_split(audio_path, audio_layout)
 
-    _p(f"Loading Whisper model {whisper_source}…")
     device, compute_type = _pick_device(torch)
     # Lightning auto-upgrades whisperx's bundled v1.5.4 checkpoint in memory
     # on every load and logs an INFO suggesting `upgrade_checkpoint`, which
@@ -1146,17 +1242,32 @@ def _transcribe(
     logging.getLogger(
         "lightning.pytorch.utilities.migration.utils"
     ).setLevel(logging.ERROR)
-    model = whisperx.load_model(
-        whisper_source, device=device, compute_type=compute_type,
-        download_root=cache_dir, local_files_only=offline,
-    )
+    model = None
+    mlx_model_dir = None
+    if engine == ENGINE_MLX:
+        _p(f"Loading Whisper model {whisper_source} (MLX, Apple GPU)…")
+        mlx_model_dir = _mlxwhisper.resolve_model_dir(whisper_source, cache_dir, offline)
+    else:
+        _p(f"Loading Whisper model {whisper_source}…")
+        model = whisperx.load_model(
+            whisper_source, device=device, compute_type=compute_type,
+            download_root=cache_dir, local_files_only=offline,
+        )
     diarize_model = None
 
     try:
         _p("Transcribing audio…")
         # Whisper always sees the full mix (mono sum). load_audio downmixes for us.
         audio = whisperx.load_audio(str(audio_path))
-        result = model.transcribe(audio, batch_size=16)
+        t0 = time.monotonic()
+        if engine == ENGINE_MLX:
+            result = _mlxwhisper.transcribe(audio, mlx_model_dir)
+        else:
+            result = model.transcribe(audio, batch_size=16)
+        log.info(
+            "Whisper (%s) transcribed %.1f s of audio in %.1f s",
+            engine, len(audio) / 16000.0, time.monotonic() - t0,
+        )
 
         # WhisperX alignment pass: gives each WORD a precise start/end
         # timestamp. Required for assign_word_speakers to label per-word

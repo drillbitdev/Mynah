@@ -183,6 +183,8 @@ def apply_settings_atomically(c: Config, new_values: dict):
             setattr(c, key, str(new_values[key] or "").strip())
     if "offline_mode" in new_values:
         c.offline_mode = bool(new_values["offline_mode"])
+    if "transcription_engine" in new_values:
+        c.transcription_engine = new_values["transcription_engine"]
     return None
 
 

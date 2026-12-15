@@ -33,6 +33,9 @@ log = logging.getLogger(__name__)
 
 
 _VALID_AUDIO_SOURCES = {"mixed", "mic_only", "system_only"}
+# Keep in sync with transcription.ENGINES (not imported here so config
+# stays importable without the transcription stack).
+_VALID_TRANSCRIPTION_ENGINES = {"auto", "mlx", "faster-whisper"}
 _DEFAULT_WHISPER_MODEL = "large-v3-turbo"
 
 # JSON keys that historically held live credentials. We still recognise
@@ -274,6 +277,10 @@ class Config:
     diarization_model_path: str = ""
     models_dir: str = ""
     offline_mode: bool = False
+    # Speech-to-text engine: "auto" (MLX on the Apple GPU on Apple
+    # Silicon Macs with mlx-whisper installed, faster-whisper otherwise),
+    # "mlx" or "faster-whisper".
+    transcription_engine: str = "auto"
     audio_source: str = "mixed"  # one of: "mixed" | "mic_only" | "system_only"
     # Empty string = follow the Windows default playback device (the
     # historical behaviour). Set to a PortAudio device "name" string
@@ -309,6 +316,12 @@ class Config:
             self.audio_source = "mixed"
         if not self.whisper_model or not isinstance(self.whisper_model, str):
             self.whisper_model = _DEFAULT_WHISPER_MODEL
+        if self.transcription_engine not in _VALID_TRANSCRIPTION_ENGINES:
+            log.warning(
+                "Invalid transcription_engine %r; falling back to 'auto'",
+                self.transcription_engine,
+            )
+            self.transcription_engine = "auto"
 
     # ---- secret accessors ----------------------------------------------------
     # (discord_client_secret was removed in the PKCE migration, issue #1 —

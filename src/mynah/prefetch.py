@@ -133,7 +133,21 @@ def main() -> int:
     if cfg.whisper_model_path:
         print(f"  > using local folder {cfg.whisper_model_path} (nothing to download)")
     else:
-        ok &= _download_whisper(cfg.whisper_model, token=token, cache_dir=cache_dir)
+        from .transcription import ENGINE_MLX, _choose_engine
+
+        try:
+            engine, source = _choose_engine(
+                cfg.transcription_engine, cfg.whisper_model, None,
+            )
+        except RuntimeError as e:
+            print(f"  error: {e}", file=sys.stderr)
+            engine, source, ok = None, None, False
+        if engine == ENGINE_MLX:
+            # Apple Silicon: the MLX conversion runs on the GPU, so that's
+            # the one transcription will load.
+            ok &= _snapshot(source, token=token, gated=False, cache_dir=cache_dir)
+        elif engine is not None:
+            ok &= _download_whisper(cfg.whisper_model, token=token, cache_dir=cache_dir)
 
     # WhisperX word-alignment model. Required for per-word speaker labels
     # (the assign_word_speakers path); without it the transcript falls

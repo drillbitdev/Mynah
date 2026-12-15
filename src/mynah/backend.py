@@ -53,6 +53,12 @@ _AUDIO_SOURCE_LABELS = {
     "system_only": "System only (Discord output, no mic)",
 }
 _WHISPER_MODELS = ["large-v3-turbo", "large-v3", "medium", "small", "base"]
+# Keys are transcription.ENGINES.
+_ENGINE_LABELS = {
+    "auto": "Automatic (Apple GPU on Apple Silicon Macs)",
+    "mlx": "MLX — Apple GPU (Apple Silicon only)",
+    "faster-whisper": "faster-whisper (CPU, or NVIDIA GPU)",
+}
 _LOOPBACK_DEFAULT_LABEL = (
     "(Windows default playback)" if sys.platform == "win32"
     else "(Discord app audio)"
@@ -828,6 +834,7 @@ class MynahBackend:
                 "diarization_model_path": c.diarization_model_path,
                 "models_dir": c.models_dir,
                 "offline_mode": c.offline_mode,
+                "transcription_engine": c.transcription_engine,
                 "audio_source": c.audio_source,
                 "recordings_dir": c.recordings_dir,
                 "loopback_device_name": c.loopback_device_name,
@@ -835,6 +842,10 @@ class MynahBackend:
             },
             "options": {
                 "whisper_models": _WHISPER_MODELS,
+                "transcription_engines": [
+                    {"value": k, "label": v}
+                    for k, v in _ENGINE_LABELS.items()
+                ],
                 "audio_sources": [
                     {"value": k, "label": v}
                     for k, v in _AUDIO_SOURCE_LABELS.items()
@@ -856,6 +867,11 @@ class MynahBackend:
             "diarization_model_path": str(values.get("diarization_model_path") or "").strip(),
             "models_dir": str(values.get("models_dir") or "").strip(),
             "offline_mode": bool(values.get("offline_mode", c.offline_mode)),
+            "transcription_engine": (
+                values.get("transcription_engine")
+                if values.get("transcription_engine") in _ENGINE_LABELS
+                else c.transcription_engine
+            ),
             "audio_source": (
                 values.get("audio_source")
                 if values.get("audio_source") in _AUDIO_SOURCE_LABELS

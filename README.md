@@ -96,7 +96,7 @@ produced alongside the transcript.
 
 | Resource | Minimum | Recommended | Notes |
 |---|---|---|---|
-| **OS** | Windows 10 1903+ | Windows 11 | WASAPI loopback + named-pipe IPC. **macOS** works from source (dev mode, CPU transcription) — see [Running on macOS](#running-on-macos). No Linux support. |
+| **OS** | Windows 10 1903+ | Windows 11 | WASAPI loopback + named-pipe IPC. **macOS** works from source (dev mode; Apple-GPU transcription on Apple Silicon) — see [Running on macOS](#running-on-macos). No Linux support. |
 | **WebView2 Runtime** | — | — | Renders the UI; preinstalled on Windows 11 and current Windows 10. If it's genuinely missing the app falls back to a basic legacy UI ([download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)). |
 | **CPU** | Any 64-bit, last decade | Modern | The GPU does the heavy lifting during transcription. |
 | **RAM** | 8 GB | 16 GB | Whisper `large-v3` peaks around 5 GB. |
@@ -164,8 +164,9 @@ goes to the same place — none of the secrets are written to
 
 macOS runs from source; there is no installer yet. Discord sign-in works
 the same as on Windows (the app talks to Discord's local socket and
-checks that it's really Discord via its code signature). Transcription
-runs on the CPU.
+checks that it's really Discord via its code signature). On Apple
+Silicon, Whisper runs on the GPU through MLX (see below); on Intel Macs
+it runs on the CPU.
 
 ```bash
 git clone https://github.com/ba1lly/Mynah.git && cd Mynah
@@ -184,8 +185,39 @@ To change them later: **System Settings → Privacy & Security →
 Microphone / Screen & System Audio Recording**.
 
 For transcription, also install the transcription stack (standard PyPI
-wheels — no CUDA index on macOS):
-`.venv/bin/pip install "torch==2.8.0" "torchaudio==2.8.0" "torchvision==0.23.0" "whisperx==3.8.6"`.
+wheels — no CUDA index on macOS), plus `mlx-whisper` on Apple Silicon:
+
+```bash
+.venv/bin/pip install "torch==2.8.0" "torchaudio==2.8.0" "torchvision==0.23.0" "whisperx==3.8.6"
+.venv/bin/pip install "mlx-whisper==0.4.3"   # Apple Silicon only
+```
+
+### Fast transcription on Apple Silicon
+
+faster-whisper, which WhisperX normally uses, can't use the Apple GPU.
+With `mlx-whisper` installed, Mynah runs the speech-to-text step on the
+GPU with [MLX](https://github.com/ml-explore/mlx) instead, using the MLX
+conversion of your chosen model (`large-v3-turbo` →
+`mlx-community/whisper-large-v3-turbo`). Word alignment and speaker
+labelling are unchanged. **Settings → Transcription engine** picks it:
+**Automatic** (the default) uses MLX when it can and faster-whisper
+otherwise; **faster-whisper** forces the CPU path. The Models folder and
+offline mode apply to the MLX model too, and a local Whisper model folder
+can be an MLX one (`config.json` + `weights.safetensors`); a
+faster-whisper folder (`model.bin`) always runs on faster-whisper.
+
+Measured on an M5 MacBook (32 GB), `large-v3-turbo`, models already
+downloaded, on a 5.4-minute speech clip:
+
+| | Whisper step | Whole transcription |
+|---|---|---|
+| MLX (Apple GPU) | 9.7 s (~33× realtime) | 19 s |
+| faster-whisper, CPU `int8` | 128 s (~2.5× realtime) | 139 s |
+
+Accuracy was about the same: word error rate on that clip was 14% (MLX)
+against 13% (faster-whisper), mostly the same misheard names, and on two
+real Discord recordings the transcripts matched word for word but one. With MLX, word alignment (on the CPU) is now about half of
+the remaining time.
 
 ### How Discord's audio is recorded
 
@@ -254,13 +286,14 @@ keep everything away from the network, open **Settings → Transcription**:
 
 | Setting | What it does |
 |---|---|
-| **Local Whisper model folder** | Path to a faster-whisper (CTranslate2) model folder — the one containing `model.bin`, e.g. a download of `Systran/faster-whisper-large-v3`. Overrides the Whisper model dropdown. |
+| **Transcription engine** | **Automatic** (default) uses MLX on the Apple GPU on Apple Silicon Macs with `mlx-whisper` installed, and faster-whisper everywhere else. **MLX** or **faster-whisper** forces one. See [Running on macOS](#running-on-macos). |
+| **Local Whisper model folder** | Path to a faster-whisper (CTranslate2) model folder — the one containing `model.bin`, e.g. a download of `Systran/faster-whisper-large-v3` — or, on Apple Silicon, an MLX model folder (`config.json` + `weights.safetensors`, e.g. a download of `mlx-community/whisper-large-v3-turbo`). The folder's format picks the engine. Overrides the Whisper model dropdown. |
 | **Local diarization model folder** | Path to a pyannote pipeline folder containing `config.yaml`. Enables the pyannote fallback **without** an HF token. |
 | **Models folder** | Where downloaded models are stored and loaded from, instead of `~/.cache/huggingface`. The prefetch step (`python -m mynah.prefetch`) downloads into it too. |
 | **Offline mode** | Never download anything at transcription time. Every model (Whisper, the word-alignment model, and pyannote if used) must already be on disk — run the prefetch once while online, or use local folders. |
 
-All paths must be absolute. On machines without an NVIDIA GPU, Whisper
-runs on the CPU with `int8` weights, which is several times faster than
+All paths must be absolute. On machines without an NVIDIA GPU (and not
+using MLX on a Mac), Whisper runs on the CPU with `int8` weights, which is several times faster than
 full precision with a negligible accuracy cost.
 
 ---
