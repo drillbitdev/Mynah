@@ -821,6 +821,130 @@ def _attach_user_via_channel_energy(
     )
 
 
+# Word-level mic-channel labelling of the local user (see
+# _label_local_user_words). Frame size for the mic activity test; the
+# share of a word's frames that must be active; how long before one of
+# the user's own SPEAKING_START events a word may begin and still count
+# as theirs (Discord's voice detection fires ~0.3-0.5 s after speech
+# starts).
+LOCAL_USER_FRAME_SEC = 0.05
+LOCAL_USER_ACTIVE_FRACTION = 0.4
+LOCAL_USER_EVENT_LAG_SEC = 0.6
+# Speech threshold = this × the RMS of the quietest fifth of 50 ms
+# frames (the gaps between words), never below the absolute floor.
+LOCAL_USER_NOISE_MULTIPLIER = 5.0
+LOCAL_USER_NOISE_PERCENTILE = 20
+
+
+def _label_local_user_words(
+    segments: list[dict],
+    left: "np.ndarray",
+    right: "np.ndarray",
+    user_name: str,
+    intervals: "list[tuple[float, float, str]]",
+    sample_rate: int = 16000,
+) -> int:
+    """Correct per-word speaker labels for the local user using the mic
+    channel, after Discord SPEAKING_* events have labelled the words.
+
+    In a channel-split recording the left channel is the user's mic and
+    nothing else, so it says precisely *when* the user spoke, while
+    Discord's events lag the speech and linger after it. Per word:
+
+    - mic active and one of the user's own events overlaps the word
+      (allowing LOCAL_USER_EVENT_LAG_SEC for Discord's late start): the
+      user. Fixes first words that fell before their late event, and
+      words wrongly given to someone whose interval was still open.
+    - mic active, no label, and the Discord channel quiet: the user —
+      with Discord silent it can't be someone else bleeding into the mic.
+    - mic silent but labelled as the user: the tail of the user's
+      lingering interval; give it to another speaker active then, if any.
+    - mic active but labelled as someone else with no user event nearby:
+      left alone (speaker bleed into the mic, or crosstalk).
+
+    `intervals` are (start, end, speaker_name) from the events. Mutates
+    `segments`; returns how many words changed.
+    """
+    frame = max(1, int(sample_rate * LOCAL_USER_FRAME_SEC))
+    n = min(len(left), len(right)) // frame
+    if n == 0:
+        return 0
+
+    def frame_activity(pcm: "np.ndarray") -> "np.ndarray":
+        x = pcm[: n * frame].astype(np.float64).reshape(n, frame)
+        rms = np.sqrt(np.mean(x ** 2, axis=1))
+        # Even speech-heavy audio has quiet 50 ms frames between words,
+        # so a low percentile tracks this mic's own noise (headset noise
+        # can sit above the fixed floor). If speech fills nearly every
+        # frame the threshold lands high and words simply aren't
+        # relabelled — Discord's labels stand.
+        floor = float(np.percentile(rms, LOCAL_USER_NOISE_PERCENTILE))
+        return rms > max(floor * LOCAL_USER_NOISE_MULTIPLIER, CHANNEL_ENERGY_ABSOLUTE_FLOOR)
+
+    mic_on = frame_activity(left)
+    discord_on = frame_activity(right)
+
+    def active(on: "np.ndarray", start: float, end: float) -> bool:
+        a = int(start / LOCAL_USER_FRAME_SEC)
+        b = max(a + 1, int(np.ceil(end / LOCAL_USER_FRAME_SEC)))
+        window = on[max(0, a):min(n, b)]
+        return window.size > 0 and window.mean() >= LOCAL_USER_ACTIVE_FRACTION
+
+    user_iv = [(a, b) for a, b, who in intervals if who == user_name]
+    other_iv = [(a, b, who) for a, b, who in intervals if who != user_name]
+
+    def user_event_near(start: float, end: float) -> bool:
+        return any(a - LOCAL_USER_EVENT_LAG_SEC <= end and b >= start for a, b in user_iv)
+
+    def other_speaker(start: float, end: float) -> Optional[str]:
+        # Their SPEAKING_START lags too, so a word may precede their
+        # interval by up to the same allowance; prefer real overlap.
+        best, best_key = None, None
+        for a, b, who in other_iv:
+            if not (a - LOCAL_USER_EVENT_LAG_SEC <= end and b >= start):
+                continue
+            key = (min(b, end) - max(a, start), -a)  # overlap, then earliest
+            if best_key is None or key > best_key:
+                best, best_key = who, key
+        return best
+
+    changed = 0
+    for seg in segments:
+        words = seg.get("words")
+        if not isinstance(words, list):
+            continue
+        seg_changed = False
+        for w in words:
+            if not isinstance(w, dict) or w.get("start") is None or w.get("end") is None:
+                continue
+            start, end = float(w["start"]), float(w["end"])
+            current = w.get("speaker")
+            new = current
+            if active(mic_on, start, end):
+                if user_event_near(start, end):
+                    new = user_name
+                elif current is None and not active(discord_on, start, end):
+                    new = user_name
+            elif current == user_name:
+                new = other_speaker(start, end) or current
+            if new != current:
+                w["speaker"] = new
+                changed += 1
+                seg_changed = True
+        if seg_changed:
+            # Keep the segment-level label (the fallback for unlabelled
+            # words) in step: the speaker of most of its words.
+            counts: dict[str, int] = {}
+            for w in words:
+                if isinstance(w, dict) and w.get("speaker"):
+                    counts[w["speaker"]] = counts.get(w["speaker"], 0) + 1
+            if counts:
+                seg["speaker"] = max(counts, key=counts.get)
+
+    log.info("Mic channel: relabelled %d word(s) for %s", changed, user_name)
+    return changed
+
+
 def _resolve_diarization_api(whisperx_mod):
     """WhisperX moved DiarizationPipeline + assign_word_speakers from module
     root (<3.x) to whisperx.diarize (3.x+). Try the new location first."""
@@ -1146,8 +1270,10 @@ def _transcribe(
         #
         # SKIPPED when we already have ground-truth speaking events. With those,
         # the user's own mic activity is already represented in the timeline via
-        # their user_id, and overriding with an energy heuristic would only
-        # introduce noise (the previous tuning-treadmill problem).
+        # their user_id, and a whole-segment energy override would only
+        # introduce noise (the previous tuning-treadmill problem). The events
+        # path instead corrects individual words with the mic channel
+        # (_label_local_user_words, below), anchored to the user's own events.
         user_name: Optional[str] = None
         others: list[str] = participants
         if (
@@ -1173,6 +1299,28 @@ def _transcribe(
                 others.remove(user_name)
             _attach_user_via_channel_energy(segments, left_pcm, right_pcm, user_name)
             _p(f"Identified {user_name} via mic channel")
+
+        if (
+            used_speaking_events
+            and channel_split
+            and left_pcm is not None
+            and right_pcm is not None
+        ):
+            # Discord's events lag and linger; the mic channel says exactly
+            # when the local user spoke. Needs the real self_user_id: unlike
+            # the fallback path below, guessing participants[0] here would
+            # relabel someone else's words as theirs.
+            local_name, _ = _resolve_user_and_others(
+                participants_detailed, participants, self_user_id
+            )
+            if local_name:
+                try:
+                    _label_local_user_words(
+                        segments, left_pcm, right_pcm, local_name,
+                        list(diarize_df[["start", "end", "speaker"]].itertuples(index=False, name=None)),
+                    )
+                except Exception as e:
+                    log.warning("Mic-channel word labelling failed (%s); keeping Discord's labels.", e)
 
         if used_speaking_events:
             # assign_word_speakers already labelled segments with display names
