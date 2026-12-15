@@ -1220,6 +1220,17 @@ class DiscordRPC:
                     "https://discord.com/developers/applications and enable "
                     "'Public Client', then try again."
                 )
+            # Surface Discord's own error text (never the request, which
+            # carries the code / verifier / refresh token) instead of a
+            # bare status code.
+            try:
+                detail = resp.json()
+                detail = {k: detail[k] for k in ("error", "error_description") if k in detail}
+            except Exception:
+                detail = {}
+            raise RpcError(
+                f"Discord rejected the {context} (HTTP {resp.status_code}): {detail or 'no details'}"
+            )
         resp.raise_for_status()
         return resp.json()
 

@@ -134,6 +134,9 @@ identity. **This is not a bot** — we don't go anywhere near the Bot tab.
 1. Open <https://discord.com/developers/applications> → **New Application**.
    Name it anything (e.g. "My Mynah").
 2. **OAuth2** tab → **Redirects** → add `http://localhost` → **Save Changes**.
+   It must be the **only** redirect listed: Discord's RPC sign-in can't
+   name a redirect, so with none or several registered it fails with
+   `OAuth2 Error: invalid_request: Missing "redirect_uri" in request.`
 3. **OAuth2** tab → enable **Public Client** → **Save Changes**. This is
    what lets the app authenticate with PKCE — **no Client Secret is
    needed, asked for, or stored**.

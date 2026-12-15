@@ -116,6 +116,19 @@ class TestAuthorize:
         assert rehashed == args["code_challenge"]
         assert token["access_token"] == "at"
 
+    def test_exchange_error_surfaces_discord_detail(self, monkeypatch):
+        import mynah.rpc as rpc_mod
+
+        class Resp:
+            status_code = 400
+
+            def json(self):
+                return {"error": "invalid_grant", "error_description": "bad code"}
+
+        monkeypatch.setattr(rpc_mod.requests, "post", lambda *a, **k: Resp())
+        with pytest.raises(RpcError, match="invalid_grant.*bad code"):
+            _rpc()._post_token({"client_id": "x"}, context="token exchange")
+
     def test_echoed_matching_state_accepted(self, monkeypatch):
         _, _, token = self._run_authorize(
             monkeypatch, cmd_response_extra=lambda args: {"state": args["state"]}
